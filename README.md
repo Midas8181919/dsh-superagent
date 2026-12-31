@@ -16,7 +16,7 @@ dsh-superagent is a DSH bundle: `dsh plugin` installs it into one profile, next 
 
 ### Requirements
 
-- [DeepSeek Harness](https://www.deepseek.com/en/harness/) 0.3.0-rc.4 or later in the 0.3.x line. The desktop app 0.3.0-rc.4 is known to work.
+- [DeepSeek Harness](https://www.deepseek.com/en/harness/) 0.4.0-rc.1 or later in the 0.4.x line. 0.4.1-alpha.1 is known to work with this bundle.
 - `gh` 2.48 or later and `git` 2.32 or later on `PATH`: the GitHub Source calls `gh`, and ticket checkouts use `git`.
 - Optional, only for the Feishu Source: `lark-cli` and a Feishu or Lark app with a bot.
 - Optional, only for the Jira Source: a Jira API token or PAT in the environment variable its settings name (`JIRA_TOKEN` by default).
