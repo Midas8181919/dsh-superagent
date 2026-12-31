@@ -89,8 +89,8 @@ export function jobRegistry(owner: (sessionId: string) => FakeAgent | undefined 
 /**
  * DSH's subagents as the Executor uses them. `spawn` starts a child of a Session, an agent while it lives, which a drain of
  * the Session's descendants refuses from then on; `settle` ends one, whose end wakes its idle parent or steers a running one
- * before a wait for the parent's children returns. Releasing or interrupting a child settles it; a drain of descendants
- * injects their ends. The catalog lists every child a Session had.
+ * before a wait for the parent's subagents returns. Releasing a child through `workspace/session-stop` or `interrupt`
+ * settles it; a drain of descendants injects their ends. The catalog lists every child a Session had.
  */
 export function subagentRuntime(agents: Map<string, FakeAgent>) {
   const children = new Map<string, { parent: string; live: boolean; settled: PromiseWithResolvers<void> }>()
@@ -106,14 +106,16 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
     else parent?.steer(ended)
     child.settled.resolve()
   }
+  /** Releases the stopped child Sessions through DSH's `workspace/session-stop` provider, which settles them, waking their parent. */
+  const release = vi.fn(async (ids: readonly string[]) => { for (const id of ids) settle(id) })
   const service = {
-    waitForChildren: vi.fn(async (parent: { id: string }) => {
+    waitForTreeWork: vi.fn(async (parent: { id: string }) => {
       const live = [...children.values()].filter(child => child.parent === parent.id && child.live)
       await Promise.all(live.map(child => child.settled.promise))
       return live.length > 0
     }),
-    listChildren: vi.fn(async (id: string) => [...children].filter(([, child]) => child.parent === id).map(([childId]) => ({ id: childId }))),
-    drainChildren: vi.fn(async (_parent: { id: string }, ids: readonly string[]) => { for (const id of ids) settle(id) }),
+    listDescendants: vi.fn(async (id: string) => [...children].filter(([, child]) => child.parent === id)
+      .map(([childId, child]) => ({ id: childId, kind: 'child' as const, parentId: child.parent, depth: 1 }))),
     drainDescendants: vi.fn(async (parents: readonly { id: string }[]) => {
       for (const parent of parents) {
         closed.add(parent.id)
@@ -129,7 +131,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
     agents.set(id, { id, status: 'running', session: { header: { parentSession: parent } } } as never)
     return id
   }
-  return { service, settle, spawn, live: (id: string) => !!children.get(id)?.live }
+  return { service, release, settle, spawn, live: (id: string) => !!children.get(id)?.live }
 }
 
 /** @param seed - writes to the database before the Runtime opens it, such as records an earlier version stored. */
@@ -245,6 +247,8 @@ export async function startRuntime(seed?: (store: Store) => void) {
     jobs: jobs.service, subagents: subagents.service, modelController }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
+  // DSH's subagent provider of `workspace/session-stop`: releasing a stopped child Session settles it and wakes its parent.
+  ctx.on('workspace/session-stop', ({ sessionIds }) => subagents.release(sessionIds))
   for (const cli of [AGENT, BOT]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const seeded = new Store(join(directory, 'orchestrator.sqlite'))
   const sources = { github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT } }, feishu: { enabled: true, config: { cli: BOT } } }

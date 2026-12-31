@@ -5,15 +5,20 @@ import { expect, it, vi } from 'vitest'
 import { stopSubagents, untilQuiet } from '../src/executor/background.ts'
 import { jobRegistry } from './fixtures/host.ts'
 
-/** A context with DSH's job registry and subagents, and an idle worker agent with one live subagent, `child-1`. */
-function setup(waitForChildren: (agent: Agent) => Promise<boolean>, drainChildren: () => Promise<void> = async () => {}) {
+/**
+ * A context with DSH's job registry and subagents, and an idle worker agent with one live subagent, `child-1`; `stop` is
+ * what the profile's `workspace/session-stop` providers do with the stopped Sessions.
+ */
+function setup(waitForTreeWork: (agent: Agent) => Promise<boolean>, stop: (request: { sessionIds: readonly string[] }) => Promise<void> = async () => {}) {
   const jobs = jobRegistry()
   const agent = { id: 'worker-t1', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
     Agent & { status: string; cancel: ReturnType<typeof vi.fn> }
-  const subagents = { waitForChildren: vi.fn(waitForChildren), listChildren: async () => [{ id: 'child-1' }], drainChildren: vi.fn(drainChildren) }
+  const subagents = { waitForTreeWork: vi.fn(waitForTreeWork),
+    listDescendants: async () => [{ id: 'child-1', kind: 'child', parentId: 'worker-t1', depth: 1 }] }
   const services: Record<string, unknown> = { jobs: jobs.service, subagents }
-  const ctx = { get: (name: string) => services[name], agents: { get: () => agent } } as unknown as Context
-  return { ctx, agent, jobs, subagents }
+  const stopProviders = vi.fn(async (_event: string, request: { sessionIds: readonly string[] }) => { await stop(request) })
+  const ctx = { get: (name: string) => services[name], agents: { get: () => agent }, parallel: stopProviders } as unknown as Context
+  return { ctx, agent, jobs, subagents, stopProviders }
 }
 
 it('is not quiet when an end during the subagent check woke the worker, whose own idle looks again', async () => {
@@ -59,7 +64,7 @@ it('joins a worker\'s subagents once for the looks that wait on them, as DSH can
     stop.abort()
     expect(await quiet).toBe(false)
   }
-  expect(subagents.waitForChildren).toHaveBeenCalledTimes(1)
+  expect(subagents.waitForTreeWork).toHaveBeenCalledTimes(1)
 })
 
 it('gives up a release of subagents that does not end within 10 seconds, and cancels the turn their ends woke', async () => {
@@ -73,5 +78,12 @@ it('gives up a release of subagents that does not end within 10 seconds, and can
     await vi.advanceTimersByTimeAsync(1)
     await stopping
   } finally { vi.useRealTimers() }
+  expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+})
+
+it('stops the worker\'s live subagents through DSH\'s workspace/session-stop, which releases their holders, so its Session still admits subagents', async () => {
+  const { ctx, agent, stopProviders } = setup(async () => false)
+  await stopSubagents(ctx, agent)
+  expect(stopProviders).toHaveBeenCalledWith('workspace/session-stop', { sessionIds: ['child-1'] })
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
